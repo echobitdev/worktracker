@@ -1,12 +1,13 @@
 # Worklog
 
-A one-page daily work tracker. Log what you're doing, keep the current task pinned, and copy a ready-made standup.
+A one-page work tracker. Everything you have open sits on one board, whatever day you added it, and your standup writes itself.
 
-- **Log**: type a line and press Enter. Use `#tags`. Each line is marked Doing, Done or Blocked.
-- **Now**: your latest Doing entry stays pinned at the top.
-- **Standup**: your last working day's finished work, today's work and blockers, copied with one click (or press `s`).
-- **Week view** and **search** (click any `#tag`).
-- Keys: `n` new entry, `/` search, `s` copy standup, `w` day or week, `[` `]` previous or next, `t` today, `Esc` leave a field.
+- **Board**: the task in progress sits on the Now card with its running clock. Below it: Up next, Blocked and Done today. Open tasks stay on the board until you finish them, so you never go back to an earlier date to close one.
+- **One click per step**: Start, Done, Blocked or Later. When you finish a task, the card offers the next one.
+- **Add**: type a line and press Enter to queue it, or Ctrl+Enter to start it now. Use `#tags`. Press Edit to change a task's text.
+- **Standup**: what you finished on your last working day, today's work, what's next and blockers, copied with one click.
+- **History**: by day or week, filed under the day each task was finished. **Search** by word or `#tag`.
+- Keys: `n` add a task, `Ctrl Enter` start it now, `d` finish the current task, `h` board or history, `/` search, `s` copy standup. In history: `w` day or week, `[` `]` previous or next, `t` today.
 
 ## Run locally
 

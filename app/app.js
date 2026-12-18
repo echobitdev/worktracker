@@ -8,7 +8,7 @@ import { CopyButton, Shortcuts } from "./client";
 import { useSync, disconnect } from "@/lib/sync";
 import { ConnectSync } from "./connect";
 
-const { localDay, STATUSES } = store;
+const { localDay, doneDay } = store;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const toDate = (day) => { const [y, m, d] = day.split("-").map(Number); return new Date(y, m - 1, d); };
 const addDays = (day, n) => { const d = toDate(day); d.setDate(d.getDate() + n); return localDay(d); };
@@ -16,20 +16,21 @@ const fmt = (day, opts) => toDate(day).toLocaleDateString("en-GB", opts);
 const short = (day) => fmt(day, { weekday: "short", day: "numeric", month: "short" });
 const long = (day) => fmt(day, { weekday: "long", day: "numeric", month: "long" });
 const time = (iso) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-const LABEL = { doing: "Doing", done: "Done", blocked: "Blocked" };
+// A moment as the owner would say it: the time if it was today, otherwise the day.
+const when = (iso, today) => { const d = localDay(new Date(iso)); return d === today ? time(iso) : short(d); };
+const LABEL = { todo: "To do", doing: "Doing", blocked: "Blocked", done: "Done" };
+
+function elapsed(iso, now) {
+  const min = Math.max(0, Math.floor((now - new Date(iso)) / 60000));
+  if (min < 60) return `${min} min`;
+  if (min < 1440) return `${Math.floor(min / 60)} h ${min % 60} min`;
+  return `${Math.floor(min / 1440)} d ${Math.floor((min % 1440) / 60)} h`;
+}
 
 const href = (p) => {
   const s = new URLSearchParams(Object.entries(p).filter(([, v]) => v));
   return s.size ? `/?${s}` : "/";
 };
-
-// Seeded torn edge for the Now sheet: the same shape on every render.
-const torn = (() => {
-  let s = 7; const pts = [];
-  const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
-  for (let x = 0; x <= 100; x += 2.5) pts.push(`${x}% calc(100% - ${(rnd() * 7).toFixed(1)}px)`);
-  return `polygon(0 0, 100% 0, ${pts.reverse().join(", ")})`;
-})();
 
 function Text({ text }) {
   return text.split(/(#[\w-]+)/g).map((part, i) =>
@@ -37,26 +38,109 @@ function Text({ text }) {
   );
 }
 
+// Task text that turns into a field when you press Edit; Enter saves, Escape cancels.
+function Editable({ e, onText, className }) {
+  const [editing, setEditing] = useState(false);
+  const cancelled = useRef(false);
+  if (!editing) {
+    return (
+      <p className={className}>
+        <Text text={e.text} />{" "}
+        <button type="button" className="edit" onClick={() => { cancelled.current = false; setEditing(true); }} aria-label={`Edit “${e.text}”`}>Edit</button>
+      </p>
+    );
+  }
+  const save = (v) => { const t = v.trim(); if (!cancelled.current && t && t !== e.text) onText(e.id, t); setEditing(false); };
+  return (
+    <input className={`input input--inline ${className}`} defaultValue={e.text} maxLength={500} autoFocus aria-label="Task text"
+      onBlur={(ev) => save(ev.target.value)}
+      onKeyDown={(ev) => {
+        if (ev.key === "Enter") ev.currentTarget.blur();
+        if (ev.key === "Escape") { cancelled.current = true; ev.stopPropagation(); ev.currentTarget.blur(); }
+      }} />
+  );
+}
+
+const Check = () => <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+const Cross = () => <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
+const Chevron = ({ d }) => <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d={d} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+
+// One task row. The tick finishes (or reopens) it; the keys on the right are the other moves that make sense from its status.
+function Row({ e, today, mixed, act }) {
+  const done = e.status === "done";
+  const meta = done ? `done ${when(e.doneAt, today)}`
+    : e.status === "doing" ? `since ${when(e.startedAt, today)}`
+    : e.day === today ? `added ${time(e.createdAt)}` : `from ${short(e.day)}`;
+  return (
+    <li className="row" data-status={e.status}>
+      <button type="button" className="tick" aria-pressed={done} aria-label={done ? `Reopen “${e.text}”` : `Mark “${e.text}” done`}
+        onClick={() => act.status(e.id, done ? "doing" : "done")}><Check /></button>
+      <div className="row-main">
+        <Editable e={e} onText={act.text} className="row-text" />
+        <p className="row-meta">{mixed && <span className="chip" data-s={e.status}>{LABEL[e.status]}</span>}<span className="num">{meta}</span></p>
+      </div>
+      <div className="row-keys">
+        {e.status === "todo" && <button type="button" className="key" onClick={() => act.status(e.id, "doing")}>Start</button>}
+        {e.status === "doing" && <button type="button" className="key" onClick={() => act.status(e.id, "todo")}>Later</button>}
+        {(e.status === "doing" || e.status === "todo") && <button type="button" className="key" onClick={() => act.status(e.id, "blocked")}>Blocked</button>}
+        {e.status === "blocked" && <button type="button" className="key" onClick={() => act.status(e.id, "doing")}>Unblock</button>}
+        <button type="button" className="icon-btn" aria-label={`Delete “${e.text}”`} onClick={() => act.remove(e)}><Cross /></button>
+      </div>
+    </li>
+  );
+}
+
+function List({ id, title, items, today, act, mixed, note }) {
+  if (!items.length) return null;
+  return (
+    <section className="list" aria-labelledby={id}>
+      <h2 id={id}>{title} <span className="count num">{items.length}</span></h2>
+      {note && <p className="list-note">{note}</p>}
+      <ol className="rows">{items.map((e) => <Row key={e.id} e={e} today={today} mixed={mixed} act={act} />)}</ol>
+    </section>
+  );
+}
+
 function Empty({ title, children }) {
   return <div className="empty"><p className="empty-title">{title}</p><p>{children}</p></div>;
 }
 
-function Entry({ e, showDay, onStatus, onDelete }) {
+// The notebook card: the one task in progress, how long it has run, and the keys that move it on.
+function NowCard({ e, next, today, act }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
   return (
-    <li className="entry" data-status={e.status}>
-      <time className="num" dateTime={e.createdAt}>{showDay ? `${short(e.day)}, ` : ""}{time(e.createdAt)}</time>
-      <p className="entry-text"><Text text={e.text} /></p>
-      <div className="entry-actions">
-        <div className="seg" role="group" aria-label="Status">
-          {STATUSES.map((st) => (
-            <button key={st} type="button" data-s={st} aria-pressed={e.status === st} onClick={() => onStatus(e.id, st)}>{LABEL[st]}</button>
-          ))}
-        </div>
-        <button type="button" className="icon-btn" aria-label={`Delete “${e.text}”`} onClick={() => onDelete(e)}>
-          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-        </button>
-      </div>
-    </li>
+    <section className="now" aria-labelledby="now-h">
+      <header className="now-head">
+        <h2 id="now-h">Now</h2>
+        {e && <p className="num">since {when(e.startedAt, today)}</p>}
+      </header>
+      {e ? (
+        <>
+          <div className="now-body">
+            <Editable e={e} onText={act.text} className="now-text" />
+            <p className="now-clock"><span className="now-figure">{elapsed(e.startedAt, now)}</span> on this task</p>
+          </div>
+          <div className="now-keys">
+            <button type="button" className="step step--primary" data-key="d" onClick={() => act.status(e.id, "done")}><Check /> Done</button>
+            <button type="button" className="step" onClick={() => act.status(e.id, "blocked")}>Blocked</button>
+            <button type="button" className="step" onClick={() => act.status(e.id, "todo")}>Later</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="now-body">
+            <p className="now-text now-text--idle">Nothing in progress.</p>
+            <p className="now-clock">{next ? "Your next task is ready to start." : "Add a task below and press Start now."}</p>
+          </div>
+          {next && (
+            <div className="now-keys">
+              <button type="button" className="step step--primary step--wide" data-key="d" onClick={() => act.status(next.id, "doing")}>Start: {next.text}</button>
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -84,6 +168,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [deleted, setDeleted] = useState(null);
   const undoTimer = useRef();
+  const startRef = useRef();
 
   useEffect(() => { navigator.storage?.persist?.(); }, []); // ask the browser not to evict the log under storage pressure
 
@@ -98,38 +183,41 @@ export default function App() {
 
   const today = localDay();
   const day = DAY_RE.test(sp.get("day") ?? "") ? sp.get("day") : today;
-  const view = sp.get("view") === "week" ? "week" : "day";
+  const view = ["day", "week"].includes(sp.get("view")) ? sp.get("view") : "board";
   const q = (sp.get("q") ?? "").trim().slice(0, 100);
   const dayParam = day === today ? "" : day;
 
-  const open = entries.filter((e) => e.status !== "done");
-  const prevDay = entries.reduce((m, e) => (e.day < today && (!m || e.day > m) ? e.day : m), null);
-  const s = standup({ today, prevDay, open, todays: entries.filter((e) => e.day === today), prevs: entries.filter((e) => e.day === prevDay) });
-  const now = open.filter((e) => e.status === "doing").at(-1);
+  const by = (st) => entries.filter((e) => e.status === st);
+  const doing = by("doing").sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  const todo = by("todo");
+  const blocked = by("blocked");
+  const finished = by("done").sort((a, b) => a.doneAt.localeCompare(b.doneAt));
+  const doneOn = (d) => finished.filter((e) => doneDay(e) === d);
+  const s = standup(entries, today, doneDay);
 
   const step = view === "week" ? 7 : 1;
   const monday = addDays(day, -((toDate(day).getDay() + 6) % 7));
   const weekDays = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
   const needle = q.toLowerCase();
-  const rows = q ? entries.filter((e) => e.text.toLowerCase().includes(needle)).reverse()
-    : view === "week" ? entries.filter((e) => e.day >= weekDays[0] && e.day <= weekDays[6])
-    : entries.filter((e) => e.day === day);
+  const found = q ? entries.filter((e) => e.text.toLowerCase().includes(needle)).reverse() : [];
+
+  const act = {
+    status: (id, st) => run(() => store.setStatus(id, st)),
+    text: (id, t) => run(() => store.setText(id, t)),
+    remove: (e) => {
+      if (!run(() => store.remove(e.id))) return;
+      setDeleted(e);
+      clearTimeout(undoTimer.current);
+      undoTimer.current = setTimeout(() => setDeleted(null), 8000);
+    },
+  };
 
   function onAdd(ev) {
     ev.preventDefault();
     const form = ev.currentTarget;
-    const data = new FormData(form);
-    const text = String(data.get("text")).trim();
-    if (text && run(() => store.add(text, data.get("status")))) form.reset();
-  }
-
-  const onStatus = (id, st) => run(() => store.setStatus(id, st));
-
-  function onDelete(e) {
-    if (!run(() => store.remove(e.id))) return;
-    setDeleted(e);
-    clearTimeout(undoTimer.current);
-    undoTimer.current = setTimeout(() => setDeleted(null), 8000);
+    const text = String(new FormData(form).get("text")).trim();
+    const status = ev.nativeEvent.submitter?.value === "doing" ? "doing" : "todo";
+    if (text && run(() => store.add(text, status))) form.reset();
   }
 
   function onExport() {
@@ -153,27 +241,21 @@ export default function App() {
     }
   }
 
+  const dismiss = () => { setDismissed(true); try { localStorage.setItem("worklog:sync-dismissed", "1"); } catch {} };
+  const boardEmpty = !entries.length;
+  const carried = todo.filter((e) => e.day < today).length;
+
   return (
     <>
       <header className="bar">
         <div className="container bar-inner">
-          <Link href="/" className="wordmark" aria-label="Worklog, back to today">Worklog</Link>
-          <nav className="daynav" aria-label={view === "week" ? "Week" : "Day"}>
-            <Link className="icon-btn" data-key="[" href={href({ day: addDays(day, -step), view: view === "week" && "week" })} aria-label={view === "week" ? "Previous week" : "Previous day"}>
-              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
-            </Link>
-            <span className="daynav-label">{view === "week" ? `Week of ${fmt(monday, { day: "numeric", month: "short" })}` : day === today ? `Today, ${short(day)}` : short(day)}</span>
-            <Link className="icon-btn" data-key="]" href={href({ day: addDays(day, step), view: view === "week" && "week" })} aria-label={view === "week" ? "Next week" : "Next day"}>
-              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
-            </Link>
-            {day !== today && <Link className="chip" data-key="t" href={href({ view: view === "week" && "week" })}>Today</Link>}
-          </nav>
+          <Link href="/" className="wordmark" aria-label="Worklog, back to the board">Worklog</Link>
           <nav className="views" aria-label="View">
-            <Link href={href({ day: dayParam })} aria-current={view === "day" && !q ? "page" : undefined} data-key={view === "week" ? "w" : undefined}>Day</Link>
-            <Link href={href({ day: dayParam, view: "week" })} aria-current={view === "week" && !q ? "page" : undefined} data-key={view === "day" ? "w" : undefined}>Week</Link>
+            <Link href="/" aria-current={view === "board" && !q ? "page" : undefined} data-key={view !== "board" || q ? "h" : undefined}>Board</Link>
+            <Link href={href({ view: "day" })} aria-current={view !== "board" && !q ? "page" : undefined} data-key={view === "board" && !q ? "h" : undefined}>History</Link>
           </nav>
           <form className="search" role="search" onSubmit={(ev) => { ev.preventDefault(); router.push(href({ q: new FormData(ev.currentTarget).get("q").trim() })); }}>
-            <label className="visually-hidden" htmlFor="q">Search entries</label>
+            <label className="visually-hidden" htmlFor="q">Search tasks</label>
             <input id="q" key={q} data-key="/" className="input" type="search" name="q" defaultValue={q} placeholder="Search, or #tag" autoComplete="off" />
           </form>
         </div>
@@ -182,8 +264,15 @@ export default function App() {
       <main className="container layout">
         <div className="main-col">
           {error && <p className="notice" role="alert">{error}</p>}
-          {(connectOpen || (sync.status === "off" && !dismissed)) && (
-            <ConnectSync onClose={() => { setConnectOpen(false); setDismissed(true); try { localStorage.setItem("worklog:sync-dismissed", "1"); } catch {} }} />
+          {connectOpen && <ConnectSync onClose={() => { setConnectOpen(false); dismiss(); }} />}
+          {sync.status === "off" && !dismissed && !connectOpen && (
+            <div className="notice notice--row">
+              <p>Saved on this device only. Set up sync to see the same board on your phone.</p>
+              <div className="notice-keys">
+                <button type="button" className="btn" onClick={() => setConnectOpen(true)}>Set up sync</button>
+                <button type="button" className="btn btn--quiet" onClick={dismiss}>Not now</button>
+              </div>
+            </div>
           )}
           {sync.status === "error" && !connectOpen && (
             <div className="notice notice--row" role="alert">
@@ -198,71 +287,73 @@ export default function App() {
             </div>
           )}
 
-          <div className="now">
-            <section className="now-sheet" style={{ clipPath: torn }} aria-labelledby="now-h">
-              <h2 id="now-h" className="now-label">Now</h2>
-              {now ? (
+          {q ? (
+            <section className="list" aria-labelledby="found-h">
+              <h2 id="found-h">{found.length} {found.length === 1 ? "task" : "tasks"} matching “{q}”</h2>
+              {found.length ? <ol className="rows">{found.map((e) => <Row key={e.id} e={e} today={today} mixed act={act} />)}</ol>
+                : <Empty title="No tasks match.">Try a shorter word, or a #tag you use.</Empty>}
+            </section>
+          ) : view === "board" ? (
+            <>
+              <NowCard e={doing[0]} next={todo[0]} today={today} act={act} />
+
+              <form onSubmit={onAdd} className="composer">
+                <div className="field field--in">
+                  <label htmlFor="composer">Add a task</label>
+                  <input id="composer" data-key="n" className="input" name="text" required maxLength={500} autoComplete="off"
+                    placeholder="Fix the payment retry bug #billing"
+                    onKeyDown={(ev) => { if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); ev.currentTarget.form.requestSubmit(startRef.current); } }} />
+                </div>
+                <button type="submit" name="as" value="todo" className="btn">Add to up next</button>
+                <button ref={startRef} type="submit" name="as" value="doing" className="btn">Start now</button>
+              </form>
+
+              {boardEmpty && <Empty title="Your board is empty.">Add what you need to do. Enter queues it under Up next; Start now puts it on the card above and starts its clock.</Empty>}
+              <List id="doing-h" title="Also in progress" items={doing.slice(1)} today={today} act={act} />
+              <List id="todo-h" title="Up next" items={todo} today={today} act={act}
+                note={carried ? `${carried} carried over from earlier days. Open tasks stay here until you finish them.` : null} />
+              <List id="blocked-h" title="Blocked" items={blocked} today={today} act={act} />
+              <List id="done-h" title="Done today" items={doneOn(today)} today={today} act={act} />
+            </>
+          ) : (
+            <section className="history" aria-labelledby="hist-h">
+              <div className="history-bar">
+                <nav className="daynav" aria-label={view === "week" ? "Week" : "Day"}>
+                  <Link className="icon-btn" data-key="[" href={href({ view, day: addDays(day, -step) })} aria-label={view === "week" ? "Previous week" : "Previous day"}><Chevron d="M10 3L5 8l5 5" /></Link>
+                  <h2 id="hist-h" className="daynav-label">{view === "week" ? `Week of ${fmt(monday, { day: "numeric", month: "long" })}` : day === today ? `Today, ${long(day)}` : long(day)}</h2>
+                  <Link className="icon-btn" data-key="]" href={href({ view, day: addDays(day, step) })} aria-label={view === "week" ? "Next week" : "Next day"}><Chevron d="M6 3l5 5-5 5" /></Link>
+                  {day !== today && <Link className="key" data-key="t" href={href({ view })}>Today</Link>}
+                </nav>
+                <nav className="views views--small" aria-label="Range">
+                  <Link href={href({ view: "day", day: dayParam })} aria-current={view === "day" ? "page" : undefined} data-key={view === "week" ? "w" : undefined}>Day</Link>
+                  <Link href={href({ view: "week", day: dayParam })} aria-current={view === "week" ? "page" : undefined} data-key={view === "day" ? "w" : undefined}>Week</Link>
+                </nav>
+              </div>
+
+              {view === "day" ? (
                 <>
-                  <p className="now-text"><Text text={now.text} /></p>
-                  <div className="now-foot">
-                    <p className="now-since">Since {now.day === today ? "" : `${short(now.day)}, `}<span className="num">{time(now.createdAt)}</span></p>
-                    <button type="button" className="btn" onClick={() => run(() => store.setStatus(now.id, "done"))}>Mark done</button>
-                  </div>
+                  <List id="hd-h" title="Finished" items={doneOn(day)} today={today} act={act} />
+                  <List id="ho-h" title="Added this day, still open" items={entries.filter((e) => e.day === day && e.status !== "done")} today={today} mixed act={act} />
+                  {!doneOn(day).length && !entries.some((e) => e.day === day && e.status !== "done") && (
+                    <Empty title={`Nothing finished or added on ${short(day)}.`}>Tasks show up here on the day you finish them.</Empty>
+                  )}
                 </>
               ) : (
-                <p className="now-empty">Nothing in progress. Log what you’re on and it pins here.</p>
+                <ol className="week">
+                  {weekDays.map((d) => {
+                    const items = doneOn(d);
+                    return (
+                      <li key={d} className="week-day" data-today={d === today || undefined}>
+                        <div className="week-head">
+                          <Link href={href({ view: "day", day: d === today ? "" : d })}>{short(d)}</Link>
+                          <span className="num">{items.length ? `${items.length} finished` : "nothing finished"}</span>
+                        </div>
+                        {items.length > 0 && <ul className="week-items">{items.map((e) => <li key={e.id}><Text text={e.text} /></li>)}</ul>}
+                      </li>
+                    );
+                  })}
+                </ol>
               )}
-            </section>
-          </div>
-
-          <form onSubmit={onAdd} className="composer">
-            <label htmlFor="composer">What are you working on?</label>
-            <div className="composer-row">
-              <input id="composer" data-key="n" className="input" name="text" required maxLength={500} autoComplete="off"
-                placeholder="Fixing the payment retry bug #billing" />
-              <label className="visually-hidden" htmlFor="composer-status">Status</label>
-              <select id="composer-status" name="status" className="input select" defaultValue="doing">
-                {STATUSES.map((st) => <option key={st} value={st}>{LABEL[st]}</option>)}
-              </select>
-              <button type="submit" className="btn btn--primary">Log it</button>
-            </div>
-          </form>
-
-          {q ? (
-            <section className="log" aria-labelledby="log-h">
-              <h2 id="log-h">{rows.length} {rows.length === 1 ? "entry" : "entries"} matching “{q}”</h2>
-              {rows.length ? <ol className="entries">{rows.map((e) => <Entry key={e.id} e={e} showDay onStatus={onStatus} onDelete={onDelete} />)}</ol>
-                : <Empty title="No entries match.">Try a shorter word, or a #tag you use.</Empty>}
-            </section>
-          ) : view === "week" ? (
-            <section className="log" aria-labelledby="log-h">
-              <h2 id="log-h">Week of {long(monday)}</h2>
-              <ol className="week">
-                {weekDays.map((d) => {
-                  const items = rows.filter((e) => e.day === d);
-                  const done = items.filter((e) => e.status === "done").length;
-                  return (
-                    <li key={d} className="week-day" data-today={d === today || undefined}>
-                      <div className="week-head">
-                        <Link href={href({ day: d === today ? "" : d })}>{short(d)}</Link>
-                        <span className="num">{items.length ? `${done} of ${items.length} done` : "Nothing logged"}</span>
-                      </div>
-                      {items.length > 0 && (
-                        <ul className="week-items">
-                          {items.map((e) => <li key={e.id}><span className="pill" data-s={e.status}>{LABEL[e.status]}</span> <Text text={e.text} /></li>)}
-                        </ul>
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-            </section>
-          ) : (
-            <section className="log" aria-labelledby="log-h">
-              <h2 id="log-h">{long(day)}</h2>
-              {rows.length ? <ol className="entries">{rows.map((e) => <Entry key={e.id} e={e} onStatus={onStatus} onDelete={onDelete} />)}</ol>
-                : day === today ? <Empty title="Nothing logged today yet.">Each line you log becomes your standup and your answer to “what did you do?”. Start with what you’re on now.</Empty>
-                : <Empty title={`Nothing logged on ${short(day)}.`}>Days you log show up here, with times and status.</Empty>}
             </section>
           )}
         </div>
@@ -273,8 +364,9 @@ export default function App() {
             <CopyButton text={standupText(s, short)} />
           </div>
           {[
-            [prevDay ? `Last working day, ${short(prevDay)}` : "Last working day", s.yesterday, "Nothing marked done."],
+            [s.prevDay ? `Last working day, ${short(s.prevDay)}` : "Last working day", s.yesterday, "Nothing finished."],
             ["Today", s.now, "Nothing yet."],
+            ...(s.next.length ? [["Up next", s.next, ""]] : []),
             ["Blockers", s.blocked, "None."],
           ].map(([title, items, none]) => (
             <div className="standup-group" key={title}>
@@ -287,7 +379,7 @@ export default function App() {
 
       <footer className="container foot">
         <dl className="keys" aria-label="Keyboard shortcuts">
-          {[["n", "new entry"], ["/", "search"], ["s", "copy standup"], ["w", "day or week"], ["[ ]", "previous, next"], ["t", "today"]].map(([k, v]) => (
+          {[["n", "add a task"], ["Ctrl Enter", "start it now"], ["d", "finish the current task"], ["h", "board or history"], ["/", "search"], ["s", "copy standup"]].map(([k, v]) => (
             <div key={k}><dt><kbd>{k}</kbd></dt><dd>{v}</dd></div>
           ))}
         </dl>
